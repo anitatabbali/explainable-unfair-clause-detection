@@ -1,0 +1,217 @@
+\documentclass{COMPXXXX}
+\usepackage{times}
+\usepackage{graphicx}
+\usepackage{latexsym}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{lipsum}
+
+\usepackage{latexsym}
+\usepackage{amssymb}
+\usepackage{algorithm,algpseudocode}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{amsthm}
+
+\interfootnotelinepenalty=10000
+\begin{document}
+
+\title{Explainable Unfair Clause Detection: Combining Keyword Rules with TF-IDF+SVM on UNFAIR-ToS} 
+
+\author{Anita Tabbali\institute{School of Computing and Mathematical Sciences, University of Greenwich, London SE10 9LS, UK}
+	 }
+
+\maketitle
+\bibliographystyle{COMPXXXX}
+
+
+\begin{abstract}
+Unfair clauses in online terms of service can harm consumers, and detection tools need to show why a clause was flagged. This study replicates the LexGLUE TF-IDF+SVM baseline on UNFAIR-ToS and extends it with domain keyword rules and three hybrid models. The best hybrid, which allows a rule to flag a clause only when the SVM is near its decision threshold, reached 75.8 macro-F1 compared with 75.0 for the SVM. This gain is small and likely depends on a few test sentences. LIME explanations for the SVM were faithful, as removing the top three LIME words reduced the prediction score far more than removing random words. Although the hybrid model is cheaper to train and easier to interpret than a fine-tuned transformer, it remains below Legal-BERT (83.0 macro-F1). It scores well above a reported ChatGPT result, although these two scores are only roughly comparable.
+\end{abstract}
+
+
+
+\section{Introduction}
+Online terms of service (ToS) define the legal relationship between consumers and service providers, although they are usually accepted without being read. Many of their clauses may be unfair under EU consumer law~\cite{lippi_claudette_2019}. Manual contract review is impractical for the huge number of online services, which has motivated automatic detection methods, with the UNFAIR-ToS dataset in the LexGLUE benchmark as a standard test~\cite{chalkidis_lexglue_2022}. However, simple classification labels are insufficient for a consumer or legal professional to understand why a clause was flagged. The EU AI Act also requires high-risk AI systems to be transparent enough for those deploying them to interpret and use their outputs appropriately~\cite{euaiact2024}.
+
+This paper investigates whether combining manual keyword rules with a TF-IDF and linear SVM classifier can improve the detection of rare unfair clause types while keeping predictions explainable. The main contributions are: (i) replicating the LexGLUE TF-IDF+SVM baseline, where an initial gap in macro-F1 (73.4 vs.\ 75.0 reported) was traced to the paper's code dropping the last word of every sentence, and applying the same step reproduced the reported result exactly; (ii) comparing trivial baselines, keyword rules (symbolic AI), the SVM (machine learning), and three hybrid designs on the same test set with the same metrics; (iii) proposing a hybrid that flags a sentence if the SVM predicts it as unfair, or if a keyword rule fires and the SVM score is slightly below the decision threshold, which achieved the best macro-F1 (75.8); and (iv) explaining predictions with LIME and testing whether the explanations are faithful, by checking that removing the top-ranked words decreases the model's score far more than removing random words.\footnote{Code: \url{https://colab.research.google.com/drive/12i-6sr5JN8cX6PEzVMIur7nFEVuddX7i?usp=sharing}. Dataset: \url{https://huggingface.co/datasets/coastalcph/lex_glue} (UNFAIR-ToS subset).}
+
+
+\section{Background}
+\paragraph{Dataset and benchmark.} This work uses UNFAIR-ToS, a dataset from the CLAUDETTE project~\cite{lippi_claudette_2019}. It contains sentences from 50 online Terms of Service (ToS), each labelled with none, one or several of eight unfair clause types (e.g.\ limitation of liability, unilateral termination, choice of law). The dataset was later included in LexGLUE~\cite{chalkidis_lexglue_2022}, where it is treated as a multi-label task with fixed splits of 5,532 training, 2,275 validation and 1,607 test sentences. The lable distribution is highly skewed: about 89\% of sentences are fair, and unfair types range from 191 training examples to only 28 (arbitration).
+
+\paragraph{Existing methods.} LexGLUE~\cite{chalkidis_lexglue_2022} reports a TF-IDF linear SVM baseline (94.7 / 75.0; scores are given as micro-F1 / macro-F1) and a fine-tuned Legal-BERT~\cite{chalkidis-etal-2020-legal} (96.0 / 83.0). The TF-IDF model represents sentences by weighted word and phrase counts, and the linear SVM learns one score per clause type, predicting a label when its decision score is positive. More recently, Chalkidis~\cite{chalkidis2023chatgptpassbarexam} evaluated ChatGPT (\texttt{gpt-3.5-turbo}) on LexGLUE without any training (zero-shot) and with eight examples (few-shot). On UNFAIR-ToS, ChatGPT scored 41.4 / 22.2 zero-shot and 64.7 / 32.5 few-shot, although that study appears to score without the ``fair'' class. These scores are far below both the SVM and Legal-BERT, showing that smaller models trained on the task still clearly outperform ChatGPT. In contrast to these statistical and neural approaches, rule-based (symbolic) systems rely on hand-written rules. These are transparent but brittle, since they miss unfair clauses that are worded differently from the chosen keywords.
+
+\paragraph{Explainability.} Local Interpretable Model-agnostic Explanations (LIME)~\cite{ribeiro2016lime} explains one prediction at a time by making slight modifications to the input sentence (such as removing words) and measuring how the model's prediction score changes. Based on these score variations, LIME assigns a numerical weight to each word, representing how much that word influenced the final prediction. An explanation can look sensible but still not reflect what the model actually relies on. Faithfulness measures how well an explanation matches the model’s real reasoning. Following the ERASER benchmark~\cite{deyoung-etal-2020-eraser}, faithfulness is evaluated with two factors: comprehensiveness (removing the top-ranked words should cause the prediction score to drop substantially) and sufficiency (keeping only the top-ranked words should allow the prediction score to remain high).
+
+
+\paragraph{Evaluation.} Following LexGLUE~\cite{chalkidis_lexglue_2022}, a 9th ``fair" label is added before scoring to capture sentences without any unfair flag, and F1 is calculated separately for each of the nine classes (Eq.~\ref{eq:f1}).
+\begin{equation}
+F1_c = \frac{2\,TP_c}{2\,TP_c + FP_c + FN_c}, \qquad
+\text{Macro-F1} = \frac{1}{C}\sum_{c=1}^{C} F1_c
+\label{eq:f1}
+\end{equation}
+where $C = 9$ is the number of classes. Micro-F1 pools all decisions together and computes a single F1. Because ``fair" is by far the largest class, micro-F1 mostly measures how well a model handles fair sentences: an Always-Fair baseline labels every fair sentence correctly and misses every unfair one, yet still scores 88.9. Macro-F1 instead averages the per-class F1 scores, so every type counts equally, and arbitration, with 28 training examples, matters as much as limitation of liability, with 191. If a model fails on rare types, macro-F1 drops: Always-Fair achieves about 94 on the fair class but 0 on each unfair type, giving a macro-F1 of only 10.5. Therefore, macro-F1 is the main metric in this work.
+
+
+\section{Experiments and results}
+\subsection{Setup}
+All code was written in Google Colab using the scikit-learn library~\cite{pedregosa2011scikit}. The SVM follows the LexGLUE settings~\cite{chalkidis_lexglue_2022}. Each sentence is represented with TF-IDF features over single words and sequences of up to three words. Very common words (such as ``the") and very rare ones are removed, and only the 10,000 most frequent features are kept. One linear SVM is then trained per unfair clause type, with $C = 1$. The training set was used to fit the models and the validation set to make design choices such as the hybrid threshold. The test set was used only for the final evaluation and never for design choices. Fixed random seeds were used (42 for the random baseline and LIME) so that the results can be reproduced.
+
+\subsection{Replication of the SVM baseline}
+The first rebuild of the SVM baseline scored 94.6 / 73.4, slightly below the 94.7 / 75.0 reported by LexGLUE~\cite{chalkidis_lexglue_2022}. The released code explained the gap. Its text-limit setting defaults to $-1$, so each sentence is truncated with \texttt{split()[:-1]}, which silently drops the last word. With the same truncation applied, the scores matched the paper exactly (Table~\ref{tab:results}). This step was therefore kept for the SVM and the hybrid models, so that they are compared with the paper on equal terms. The 1.6-point macro-F1 difference shows how sensitive the benchmark is to preprocessing details that are not reported in the paper.
+
+\subsection{Trivial baselines}
+Two simple baselines show the scores that can be reached without any learning. Always-Fair predicts ``fair" for every sentence. It reaches 88.9 micro-F1 but only 10.5 macro-F1, because it never finds an unfair clause and scores only on the ``fair" class. A random baseline, which guesses labels at the same rates as the training set, scores 79.0 / 11.7. A useful model must beat both by a wide margin, particularly on macro-F1, where the trivial baselines stay around 10--12.
+
+
+\subsection{Keyword rules}\label{sec:rules}
+The symbolic approach uses hand-written keyword rules for five clause types whose wording is fairly fixed: limitation of liability, unilateral termination, choice of law, jurisdiction and arbitration. The keywords (e.g.\ ``liable", ``terminate", ``governed by", ``court", ``arbitration") were chosen by reading training examples only. The other three types were left out, because their wording varies too much for simple keywords. The rules score 79.0 / 31.9. This is far better than the trivial baselines on macro-F1, but well below the SVM. Per type, the rules find most truly unfair clauses (high recall, e.g.\ 1.00 for jurisdiction) but produce many false positives (low precision, e.g.\ 0.07 for arbitration, where 92 sentences were flagged but only 6 were correct; Table~\ref{tab:symbolic}).
+
+\subsection{Hybrid models}
+Three ways of combining the rules with the SVM were compared on the validation set. Hybrid~A uses the rules' labels whenever any rule fires and the SVM otherwise. Hybrid~B flags a type if either the SVM or a rule flags it. Both let the rules' false positives through, reaching only 50.8 and 52.2 macro-F1, against 69.4 for the SVM alone. Hybrid~C treats a rule as a hint rather than a decision: a type is flagged if the SVM decision score is above 0, or if a rule fires and the score is above a threshold $t$. Values of $t$ from 0 to $-1.0$ were tried in steps of 0.2, and $t=-0.4$ gave the best validation macro-F1 of 72.1 (Figure~\ref{fig:threshold}). Thresholds below $-0.4$ let too many false positives through again.
+
+Two follow-up checks, run after the final model had been chosen, showed no improvement. Keeping only the rules that improved their own type on the validation set lowered test macro-F1 from 75.8 to 75.0, confirming the choice to keep all five rules. A class-balanced SVM, which gives rare types more weight, also gave no gain (94.0 / 74.8, compared with 94.7 / 75.0 for the standard SVM).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{threshold.pdf}
+\caption{Validation macro-F1 of Hybrid~C for different thresholds $t$. The dashed line is the SVM alone; $t=-0.4$ gives the best score, while lower thresholds let too many rule false positives through.}
+\label{fig:threshold}
+\end{figure}
+
+
+\subsection{Main results}
+Table~\ref{tab:results} compares all models on the test set. Hybrid~C reaches the highest macro-F1 (75.8), 0.8 points above the replicated SVM. Its micro-F1 is slightly lower (94.3 vs.\ 94.7), likely because the extra flags from the rules add a few false positives. Table~\ref{tab:pertype} shows where the gain comes from. Hybrid~C improves unilateral termination, jurisdiction and arbitration, with the largest gain on jurisdiction (0.77 to 0.84). It loses slightly on choice of law and on limitation of liability (0.72 to 0.68). As some types have very few test examples (e.g.\ only 7 for arbitration), the macro-F1 gain may not be stable. All models remain well below Legal-BERT as reported in LexGLUE~\cite{chalkidis_lexglue_2022} (83.0 macro-F1).
+
+\begin{table}
+\centering
+\caption{Test results of all models on UNFAIR-ToS (micro-F1 / macro-F1). Legal-BERT is the score reported by LexGLUE, not re-run here. Hybrid~C is the final model.}
+\label{tab:results}
+\begin{tabular}{lcc}
+\hline
+Model & Micro-F1 & Macro-F1 \\
+\hline
+Always-Fair & 88.9 & 10.5 \\
+Random & 79.0 & 11.7 \\
+Keyword rules & 79.0 & 31.9 \\
+Hybrid A & 80.9 & 51.4 \\
+Hybrid B & 81.1 & 54.9 \\
+Balanced SVM & 94.0 & 74.8 \\
+TF-IDF + SVM & 94.7 & 75.0 \\
+\textbf{Hybrid C} & 94.3 & \textbf{75.8} \\
+\hline
+Legal-BERT (reported) & 96.0 & 83.0 \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{table}
+\centering
+\caption{Test F1 per clause type for the five types with rules, SVM alone vs.\ Hybrid~C.}
+\label{tab:pertype}
+\begin{tabular}{lcc}
+\hline
+Clause type & SVM & Hybrid C \\
+\hline
+Limitation of liability & 0.72 & 0.68 \\
+Unilateral termination & 0.67 & 0.71 \\
+Choice of law & 0.88 & 0.86 \\
+Jurisdiction & 0.77 & 0.84 \\
+Arbitration & 0.73 & 0.75 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Explanations}\label{sec:explanations}
+LIME~\cite{ribeiro2016lime} was used to show which words led the SVM to flag a sentence, and to test whether these explanations are faithful to the model. LIME needs a score between 0 and 1, so the SVM score was converted with a sigmoid. A value above 0.5 means the sentence is flagged, which is the same as a score above 0 for the SVM. For an arbitration clause from the academia.edu terms, LIME highlighted \textit{arbitration}, \textit{binding} and \textit{individual}. When these three words were removed, the score decreased from 0.590 to 0.372, so the sentence was no longer flagged. When only these three words were kept, the score was 0.646, higher than for the full sentence.
+
+The same test was repeated on all 111 test sentences that the SVM flagged correctly (Table~\ref{tab:faith}), using two measures from ERASER~\cite{deyoung-etal-2020-eraser}. Comprehensiveness shows how much the score drops when the top three words are removed. It was 0.268 on average, while removing three random words barely changed the score ($-0.004$). Sufficiency shows how much the score drops when only the top three words are kept. It was $-0.084$ on average, meaning the score actually went up slightly, so these words were enough on their own. Comprehensiveness is positive for every clause type, ranging from 0.142 for arbitration to 0.318 for unilateral change. However, LIME only explains the SVM, not the keyword rules, and arbitration has only 4 correctly flagged test sentences, so its result is less reliable.
+
+
+
+\begin{table}
+\centering
+\caption{LIME faithfulness on the 111 test sentences the SVM flagged correctly. Comprehensiveness is the drop in score when the top-3 LIME words are removed; a random-word control is shown for comparison.}
+\label{tab:faith}
+\begin{tabular}{lcc}
+\hline
+Clause type & Sentences & Comprehensiveness \\
+\hline
+Limitation of liability & 24 & 0.249 \\
+Unilateral termination & 21 & 0.296 \\
+Unilateral change & 21 & 0.318 \\
+Content removal & 10 & 0.249 \\
+Contract by using & 10 & 0.255 \\
+Choice of law & 11 & 0.234 \\
+Jurisdiction & 10 & 0.275 \\
+Arbitration & 4 & 0.142 \\
+\hline
+All & 111 & 0.268 \\
+\hline
+\multicolumn{3}{l}{Sufficiency: $-0.084$; random 3-word removal: $-0.004$} \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+The final model was chosen on three criteria: performance on rare clause types, explainability and cost. On the first, Hybrid~C was selected because it had the highest validation macro-F1 (72.1, against 69.4 for the SVM), and the test results agree (75.8 vs.\ 75.0). Macro-F1 suits this choice because it treats rare and common clause types equally. Part of the gain comes from types with few examples, such as arbitration, as well as jurisdiction (Table~\ref{tab:pertype}). However, the overall gain over the SVM is small (+0.8). When only the rules that helped each type on the validation set were kept, this variant of Hybrid~C scored 75.0 macro-F1 on the test set, the same as the SVM alone. The improvement therefore likely depends on a few test sentences and should not be taken as a clear advantage of the hybrid approach.
+
+On explainability, Hybrid~C is easier to inspect than a fine-tuned transformer. When a rule adds a flag, the matched keyword can be shown to the user directly, and the linear SVM's decisions can be explained with its feature weights or with LIME (Section~\ref{sec:explanations}). On cost, it trains in seconds on a standard CPU, whereas fine-tuning Legal-BERT in practice needs a GPU.
+
+\begin{table}
+\centering
+\caption{Test precision (P) and recall (R) of the keyword rules and the SVM for the five types covered by rules.}
+\label{tab:symbolic}
+\begin{tabular}{lcccc}
+\hline
+ & \multicolumn{2}{c}{Rules} & \multicolumn{2}{c}{SVM} \\
+Type & P & R & P & R \\
+\hline
+Limitation of liability & 0.26 & 0.89 & 0.83 & 0.63 \\
+Unilateral termination  & 0.43 & 0.68 & 0.84 & 0.55 \\
+Choice of law           & 0.38 & 0.92 & 0.92 & 0.85 \\
+Jurisdiction            & 0.25 & 1.00 & 1.00 & 0.62 \\
+Arbitration             & 0.07 & 0.86 & 1.00 & 0.57 \\
+\hline
+\end{tabular}
+\end{table}
+
+These results also show the different strengths of symbolic AI and machine learning (Table~\ref{tab:symbolic}). The keyword rules achieve high recall but low precision: they catch most unfair clauses of their types, but many of their flags are false positives (e.g.\ 0.07 precision for arbitration). They are fully transparent and need no model training, only a small sample of examples to choose keywords from, but they cover only five clause types and miss clauses that are worded differently. The SVM shows the opposite pattern. Its positive predictions are highly reliable (0.83--1.00 precision for these types), but it misses more unfair clauses of those types, depends on labelled data and needs a method such as LIME to be explained. Combining the two should, in principle, balance precision and recall. This motivated Hybrid~C, where the rules raise recall while the SVM score keeps most of their false positives out.
+
+
+
+Compared with existing methods, Legal-BERT~\cite{chalkidis_lexglue_2022} still performs better than Hybrid~C (83.0 vs.\ 75.8 macro-F1), but at a higher cost and with less interpretable decisions. ChatGPT, in contrast, performed poorly on UNFAIR-ToS, with a reported 22.2 macro-F1 zero-shot and 32.5 few-shot~\cite{chalkidis2023chatgptpassbarexam}. The few-shot score is close to the keyword rules in this study (31.9) and far below the SVM and Hybrid~C. The scores are only roughly comparable, because that study appears to compute macro-F1 without the ``fair" class, which makes its scores lower than they would be under the setup used here. Even so, the gap suggests that a large general-purpose model is not automatically better than a small model trained for the task.
+
+
+This study has several limitations. UNFAIR-ToS is small and English only, some types have very few test sentences (e.g.\ 7 for arbitration), and all results come from one fixed data split, so small differences between models may not be reliable. The keyword rules tend to over-flag (Section~\ref{sec:rules}; Table~\ref{tab:symbolic}), and in real use frequent false positives could lead users to ignore warnings. The rules also cannot identify whether a right belongs to the provider or the user. LIME explains only the SVM rather than the rules, and it tests sentences by removing words, which creates unnatural inputs. Finally, the class imbalance itself was not solved: reweighting rare types in a balanced SVM did not improve the results (74.8 macro-F1).
+
+\section{Conclusion and future work}
+This study replicated the TF-IDF+SVM baseline from LexGLUE on the UNFAIR-ToS dataset and extended it with keyword rules and three ways of combining them with the SVM. The comparison showed that the keyword rules and the SVM have complementary strengths: the rules achieve high recall and are fully transparent, while the SVM achieves high precision. Hybrid~C reached the highest macro-F1 (75.8), but its improvement over the SVM alone was small and likely depended on a few test sentences. LIME explanations for the SVM were faithful, and the whole system trains quickly on a CPU. However, Hybrid~C remains well below Legal-BERT (83.0 macro-F1), so these advantages come at a clear cost in accuracy. A reported ChatGPT result was much lower than both the SVM and Hybrid~C, although the scores are only approximately comparable.
+
+Future work could improve the rules to detect which party holds a right, and combine them with Legal-BERT. The approach should also be tested on larger and multilingual datasets, and a user study could show whether the explanations are actually helpful.
+
+
+\ack
+I would like to thank the COMP1818 module leader and my tutor for their guidance and support throughout this coursework.
+
+\bibliography{references_AI}
+
+
+\section*{Declaration of AI Use}
+I have used AI while undertaking my assignment in the following ways:
+\begin{itemize}
+  \item To develop research questions on the topic -- NO
+  \item To create an outline of the topic -- YES
+  \item To explain concepts -- YES
+  \item To support my use of language -- YES
+  \item To summarise the following articles/resources:
+  \begin{enumerate}
+    \item European Parliament and Council (2024), EU AI Act~\cite{euaiact2024}
+    \item Lippi et al. (2019), CLAUDETTE~\cite{lippi_claudette_2019}
+  \end{enumerate}
+  \item In other ways, as described below:
+\end{itemize}
+
+AI assistance was used to help to narrow down the scope of my chosen topic, support my understanding of the subject, clarify technical concepts, and provide feedback on my sections. It also assisted with coding hints and debugging in Google Colab. I reviewed and adapted its suggestions and independently conducted all experiments and verified the reported results against my notebook. I take responsibility for the analysis, implementation, and final content.
+\end{document}
